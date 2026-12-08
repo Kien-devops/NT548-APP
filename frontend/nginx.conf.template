@@ -7,6 +7,11 @@ server {
 
     add_header X-NT548-Environment "${ENVIRONMENT}" always;
 
+    location ~* \.(?:html|js|css)$ {
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        try_files $uri =404;
+    }
+
     # Dedicated lightweight health check endpoint
     location = /health {
         access_log off;
@@ -18,7 +23,6 @@ server {
     # Resolve upstreams at request time. PROD points these variables at the
     # shared ALB because ALB path rules own service routing; Compose uses its
     # private service DNS names.
-    # Use the resolver for this deployment: AWS VPC by default, Docker in Compose.
     resolver ${DNS_RESOLVER} valid=30s ipv6=off;
 
     location /api/users {

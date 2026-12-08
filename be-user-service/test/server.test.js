@@ -161,3 +161,20 @@ test("database failure returns 500 without leaking database details", async () =
   assert.equal(body.error, "INTERNAL_ERROR");
   assert.equal(JSON.stringify(body).includes("private-database-error"), false);
 });
+
+test("registration creates a user that can log in", async () => {
+  const email = `user-${Date.now()}@example.com`;
+  const register = await fetch(`${baseUrl}/api/users/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Test User", email, password: "secret123" }),
+  });
+  assert.equal(register.status, 201);
+  const login = await fetch(`${baseUrl}/api/users/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password: "secret123" }),
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.email, email);
+});
