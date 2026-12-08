@@ -45,6 +45,6 @@ echo "   Directory : $DOCKER_DIR"
 echo "   Target Tag: $IMAGE_URI"
 echo "=================================================="
 
-docker build -t "$IMAGE_URI" "$DOCKER_DIR"
+BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --provenance=false -t "$IMAGE_URI" "$DOCKER_DIR"
 
 echo "✅ [BUILD] Successfully built $IMAGE_URI"
