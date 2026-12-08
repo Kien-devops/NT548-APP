@@ -16,14 +16,11 @@ const db = process.env.DB_HOST && process.env.DB_USER && process.env.DB_PASSWORD
 const USER_SERVICE_URL = process.env.USER_SERVICE_URL;
 const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL;
 
-function publicOrder(row) {
-  return {
-    order_id: row.order_id,
-    customer: row.customer,
-    total: Number(row.total),
-    status: row.status,
-  };
-}
+const orders = [
+  { order_id: "ORD-9021", customer: "Nguyễn Văn A", total: 49.99, status: "COMPLETED" },
+  { order_id: "ORD-9022", customer: "Trần Thị B", total: 118.5, status: "PROCESSING" },
+  { order_id: "ORD-9023", customer: "Lê Văn C", total: 35.0, status: "COMPLETED" },
+];
 
 async function initDatabase() {
   if (!db) return;

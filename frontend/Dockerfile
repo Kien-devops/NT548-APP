@@ -3,7 +3,6 @@ FROM nginx:alpine
 RUN apk update && apk upgrade --no-cache
 
 ENV ENVIRONMENT=local \
-    DNS_RESOLVER=169.254.169.253 \
     USER_SERVICE_HOST=be-user-service \
     USER_SERVICE_PORT=5001 \
     PRODUCT_SERVICE_HOST=be-product-service \

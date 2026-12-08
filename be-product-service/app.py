@@ -198,21 +198,6 @@ def get_product(product_id):
         return jsonify({"error": "NOT_FOUND", "message": "Không tìm thấy sản phẩm."}), 404
     return jsonify(product), 200
 
-    if product is None:
-        return jsonify({
-            "error": "NOT_FOUND",
-            "message": "Không tìm thấy sản phẩm.",
-        }), 404
-
-    return jsonify(serialize_product(product)), 200
-
-@app.errorhandler(psycopg.Error)
-def database_error(error):
-    app.logger.exception("Product database query failed")
-    return jsonify({
-        "error": "DATABASE_UNAVAILABLE",
-        "message": "Không thể đọc dữ liệu sản phẩm.",
-    }), 503
 
 @app.errorhandler(404)
 def route_not_found(_error):

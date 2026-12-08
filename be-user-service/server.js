@@ -6,10 +6,11 @@ const express = require("express");
 const cors = require("cors");
 const mysql = require("mysql2/promise");
 
-const scrypt = promisify(crypto.scrypt);
 const app = express();
 const PORT = Number(process.env.PORT || 5001);
 const JWT_SECRET = process.env.JWT_SECRET || "nt548-local-development-secret";
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "admin@nt548.local").toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "nt548-demo";
 const TOKEN_TTL_SECONDS = Number(process.env.TOKEN_TTL_SECONDS || 3600);
 const db = process.env.DB_HOST && process.env.DB_USER && process.env.DB_PASSWORD
   ? mysql.createPool({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: process.env.DB_NAME || "nt548", waitForConnections: true, connectionLimit: 4 })
@@ -61,29 +62,6 @@ app.use((req, res, next) => {
   next();
 });
 
-async function verifyPassword(password, encodedHash) {
-  const match = /^scrypt\$([0-9a-f]{32})\$([0-9a-f]{128})$/.exec(
-    String(encodedHash || ""),
-  );
-
-  if (!match) return false;
-
-  const [, salt, hashHex] = match;
-  const expectedHash = Buffer.from(hashHex, "hex");
-  const candidateHash = await scrypt(password, salt, 64);
-
-  return crypto.timingSafeEqual(candidateHash, expectedHash);
-}
-
-function publicUser(user) {
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-  };
-}
-
 function base64url(value) {
   return Buffer.from(value).toString("base64url");
 }
@@ -91,19 +69,8 @@ function base64url(value) {
 function createToken(user) {
   const now = Math.floor(Date.now() / 1000);
   const header = base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = base64url(
-    JSON.stringify({
-      sub: user.id,
-      email: user.email,
-      role: user.role,
-      iat: now,
-      exp: now + TOKEN_TTL_SECONDS,
-    }),
-  );
-  const signature = crypto
-    .createHmac("sha256", JWT_SECRET)
-    .update(`${header}.${payload}`)
-    .digest("base64url");
+  const payload = base64url(JSON.stringify({ sub: user.id, email: user.email, role: user.role, iat: now, exp: now + TOKEN_TTL_SECONDS }));
+  const signature = crypto.createHmac("sha256", JWT_SECRET).update(`${header}.${payload}`).digest("base64url");
   return `${header}.${payload}.${signature}`;
 }
 
@@ -111,57 +78,36 @@ function verifyToken(token) {
   const parts = String(token || "").split(".");
   if (parts.length !== 3) throw new Error("Invalid token");
   const [header, payload, signature] = parts;
-  const expected = crypto
-    .createHmac("sha256", JWT_SECRET)
-    .update(`${header}.${payload}`)
-    .digest("base64url");
+  const expected = crypto.createHmac("sha256", JWT_SECRET).update(`${header}.${payload}`).digest("base64url");
   const signatureBuffer = Buffer.from(signature);
   const expectedBuffer = Buffer.from(expected);
-  if (
-    signatureBuffer.length !== expectedBuffer.length ||
-    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-  )
-    throw new Error("Invalid signature");
+  if (signatureBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)) throw new Error("Invalid signature");
   const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-  if (!claims.exp || claims.exp <= Math.floor(Date.now() / 1000))
-    throw new Error("Expired token");
+  if (!claims.exp || claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("Expired token");
   return claims;
 }
 
 function authenticate(req, res, next) {
   try {
     const authorization = req.get("authorization") || "";
-    if (!authorization.startsWith("Bearer "))
-      return res
-        .status(401)
-        .json({ error: "UNAUTHORIZED", message: "Thiếu access token." });
+    if (!authorization.startsWith("Bearer ")) return res.status(401).json({ error: "UNAUTHORIZED", message: "Thiếu access token." });
     req.auth = verifyToken(authorization.slice(7));
     next();
   } catch {
-    res.status(401).json({
-      error: "INVALID_TOKEN",
-      message: "Access token không hợp lệ hoặc đã hết hạn.",
-    });
+    res.status(401).json({ error: "INVALID_TOKEN", message: "Access token không hợp lệ hoặc đã hết hạn." });
   }
 }
 
 app.get(["/health", "/api/users/health"], (_req, res) => {
-  res
-    .status(200)
-    .json({ status: "healthy", service: "auth-service", port: PORT });
+  res.status(200).json({ status: "healthy", service: "auth-service", port: PORT });
 });
 
-app.post("/api/users/login", async (req, res, next) => {
-  const email = String(req.body?.email || "")
-    .trim()
-    .toLowerCase();
+app.post("/api/users/login", (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
 
   if (!email || !password) {
-    return res.status(400).json({
-      error: "VALIDATION_ERROR",
-      message: "Email và mật khẩu là bắt buộc.",
-    });
+    return res.status(400).json({ error: "VALIDATION_ERROR", message: "Email và mật khẩu là bắt buộc." });
   }
 
   const finishLogin = (user) => res.status(200).json({ access_token: createToken(user), token_type: "Bearer", expires_in: TOKEN_TTL_SECONDS, user: publicUser(user) });
@@ -221,14 +167,13 @@ app.get("/api/users/:userId", authenticate, (req, res) => {
 
 app.use((err, _req, res, _next) => {
   console.error("[AUTH] Unhandled error:", err);
-  res
-    .status(500)
-    .json({ error: "INTERNAL_ERROR", message: "Dịch vụ xác thực gặp lỗi." });
+  res.status(500).json({ error: "INTERNAL_ERROR", message: "Dịch vụ xác thực gặp lỗi." });
 });
 
 function startServer(port = PORT) {
   return app.listen(port, "0.0.0.0", () => {
     console.log(`[AUTH] Listening on port ${port}`);
+    if (!process.env.ADMIN_PASSWORD) console.warn("[AUTH] Using the local demo password. Override ADMIN_PASSWORD outside local development.");
   });
 }
 
