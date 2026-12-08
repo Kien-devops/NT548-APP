@@ -7,14 +7,15 @@
 # - Unchanged services retain their currently deployed image URI in ECS,
 #   ensuring idempotent rolling deployments without unnecessary task rebuilds.
 #
-# Usage: ./scripts/generate-imagedefinitions.sh <account-id> <region> <image-tag> [changed_components_env]
+# Usage: ./scripts/generate-imagedefinitions.sh <account-id> <region> <image-tag> [changed_components_env] [env]
 # ==============================================================================
 set -euo pipefail
 
 ACCOUNT_ID="$1"
-AWS_REGION="${2:-ap-southeast-1}"
+AWS_REGION="${2:-ap-southeast-2}"
 IMAGE_TAG="$3"
 CHANGED_ENV="${4:-changed_components.env}"
+ENVIRONMENT="${5:-${ENVIRONMENT:-prod}}"
 CLUSTER_NAME="${CLUSTER_NAME:-nt548-cluster}"
 
 if [ -z "$ACCOUNT_ID" ] || [ -z "$IMAGE_TAG" ]; then
@@ -53,13 +54,13 @@ for service in frontend user product order; do
 
     target_image=""
     if [ "$is_changed" = "true" ]; then
-        target_image="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nt548-prod-${service}:${IMAGE_TAG}"
-        echo "   [IMAGEDEF] $service: CHANGED -> using new image tag $IMAGE_TAG"
+        target_image="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nt548-${ENVIRONMENT}-${service}:${IMAGE_TAG}"
+        echo "   [IMAGEDEF] $service: CHANGED -> using new image tag $IMAGE_TAG ($ENVIRONMENT)"
     else
         # Query ECS for current deployed image URI
         current_taskdef=$(aws ecs describe-services \
             --cluster "$CLUSTER_NAME" \
-            --services "nt548-prod-${service}" \
+            --services "nt548-${ENVIRONMENT}-${service}" \
             --region "$AWS_REGION" \
             --query "services[0].taskDefinition" \
             --output text 2>/dev/null || true)
@@ -79,7 +80,7 @@ for service in frontend user product order; do
 
         # Fallback to current commit tag if unable to query ECS
         if [ -z "$target_image" ]; then
-            target_image="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nt548-prod-${service}:${IMAGE_TAG}"
+            target_image="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nt548-${ENVIRONMENT}-${service}:${IMAGE_TAG}"
             echo "   [IMAGEDEF] $service: UNCHANGED (no active ECS task found) -> fallback to $IMAGE_TAG"
         fi
     fi

@@ -1,0 +1,233 @@
+name: PROD Application Deployment Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: prod-app
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+  CLUSTER_NAME: 'nt548-cluster'
+  ENVIRONMENT: 'prod'
+
+jobs:
+  app-build:
+    name: Selective Test, Build, Scan & Notify
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.prep.outputs.image_tag }}
+      any_app_changed: ${{ steps.detect.outputs.any_app_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_APP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Detect changed microservices
+        id: detect
+        run: |
+          chmod +x scripts/*.sh
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            cat <<'EOF' > changed_components.env
+          export FRONTEND_CHANGED=true
+          export USER_CHANGED=true
+          export PRODUCT_CHANGED=true
+          export ORDER_CHANGED=true
+          export DATABASE_CHANGED=true
+          export DOCS_ONLY=false
+          export SHARED_CHANGED=true
+          EOF
+            cat <<EOF > changed_components.json
+          {"targetCommit":"${{ github.sha }}","baseCommit":"","docsOnly":false,"sharedChanged":true,"components":{"frontend":true,"user":true,"product":true,"order":true,"database":true}}
+          EOF
+          else
+            BASE_SHA="${{ github.event.before }}"
+            if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              BASE_SHA=""
+            fi
+            bash scripts/detect-changes.sh "${{ github.sha }}" "$BASE_SHA"
+          fi
+          source ./changed_components.env
+          ANY_APP=false
+          if [ "$FRONTEND_CHANGED" = "true" ] || [ "$USER_CHANGED" = "true" ] || [ "$PRODUCT_CHANGED" = "true" ] || [ "$ORDER_CHANGED" = "true" ]; then
+            ANY_APP=true
+          fi
+          echo "any_app_changed=$ANY_APP" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare immutable image tag
+        id: prep
+        run: |
+          IMAGE_TAG="${GITHUB_SHA:0:7}"
+          test -n "$IMAGE_TAG"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Target PROD Image Tag: $IMAGE_TAG"
+
+      - name: Run unit tests for changed components
+        run: |
+          source ./changed_components.env
+          if [ "$USER_CHANGED" = "true" ]; then
+            npm ci --prefix be-user-service --omit=dev
+            bash scripts/test-service.sh user
+          else
+            echo "[SKIP] user-service unchanged"
+          fi
+          if [ "$PRODUCT_CHANGED" = "true" ]; then
+            pip install -r be-product-service/requirements.txt
+            bash scripts/test-service.sh product
+          else
+            echo "[SKIP] product-service unchanged"
+          fi
+          if [ "$ORDER_CHANGED" = "true" ]; then
+            npm ci --prefix be-order-service --omit=dev
+            bash scripts/test-service.sh order
+          else
+            echo "[SKIP] order-service unchanged"
+          fi
+          if [ "$FRONTEND_CHANGED" = "true" ]; then
+            bash scripts/test-service.sh frontend
+          else
+            echo "[SKIP] frontend unchanged"
+          fi
+          if [ "$DATABASE_CHANGED" = "true" ]; then
+            bash scripts/test-service.sh database
+          else
+            echo "[SKIP] database unchanged"
+          fi
+
+      - name: Build, push, scan & generate imagedefinitions
+        id: build_scan
+        if: steps.detect.outputs.any_app_changed == 'true'
+        run: |
+          source ./changed_components.env
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          IMAGE_TAG="${{ steps.prep.outputs.image_tag }}"
+
+          for svc in user product order frontend; do
+            case "$svc" in
+              user) flag="$USER_CHANGED" ;;
+              product) flag="$PRODUCT_CHANGED" ;;
+              order) flag="$ORDER_CHANGED" ;;
+              frontend) flag="$FRONTEND_CHANGED" ;;
+            esac
+            if [ "$flag" = "true" ]; then
+              bash scripts/build-service.sh "$svc" "$IMAGE_TAG" prod
+              bash scripts/push-image.sh "$svc" "$IMAGE_TAG" prod
+            fi
+          done
+
+          rm -f ecr-scan-summary.json
+          for svc in user product order frontend; do
+            case "$svc" in
+              user) flag="$USER_CHANGED" ;;
+              product) flag="$PRODUCT_CHANGED" ;;
+              order) flag="$ORDER_CHANGED" ;;
+              frontend) flag="$FRONTEND_CHANGED" ;;
+            esac
+            if [ "$flag" = "true" ]; then
+              bash scripts/check-service-scan.sh "$svc" "$IMAGE_TAG" prod
+            fi
+          done
+
+          if [ ! -f ecr-scan-summary.json ]; then echo '[]' > ecr-scan-summary.json; fi
+          SCAN_SUMMARY=$(python3 -c 'import json; data=json.load(open("ecr-scan-summary.json")); print("; ".join("{repository}@{digest}:C={critical},H={high}".format(**item) for item in data) if data else "No images built; all services unchanged")')
+          echo "scan_summary=$SCAN_SUMMARY" >> "$GITHUB_OUTPUT"
+          {
+            echo "### PROD ECR Vulnerability Scan Summary"
+            echo "$SCAN_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          bash scripts/generate-imagedefinitions.sh "$AWS_ACCOUNT_ID" "$AWS_REGION" "$IMAGE_TAG" changed_components.env prod
+
+      - name: Upload PROD deployment artifacts
+        if: steps.detect.outputs.any_app_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prod-app-artifact
+          retention-days: 7
+          path: |
+            imagedefinitions-*.json
+            ecr-scan-summary.json
+            changed_components.json
+            changed_components.env
+
+      - name: Send SNS Production Approval Notification
+        if: steps.detect.outputs.any_app_changed == 'true'
+        env:
+          TOPIC_ARN_OVERRIDE: ${{ vars.SNS_APP_APPROVAL_TOPIC_ARN }}
+        run: |
+          TOPIC_ARN="${TOPIC_ARN_OVERRIDE:-}"
+          if [ -z "$TOPIC_ARN" ]; then
+            TOPIC_ARN=$(aws sns list-topics --region "$AWS_REGION" \
+              --query "Topics[?ends_with(TopicArn, ':nt548-prod-deployment-approval')].TopicArn | [0]" \
+              --output text || true)
+          fi
+          if [ -z "$TOPIC_ARN" ] || [ "$TOPIC_ARN" = "None" ]; then
+            echo "SNS topic nt548-prod-deployment-approval not found; skipping email notification."
+            exit 0
+          fi
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          MESSAGE=$(cat <<EOF
+          [NT548] PROD Application Deployment Approval Required
+          Commit       : ${{ github.sha }}
+          Image Tag    : ${{ steps.prep.outputs.image_tag }}
+          Scan Evidence: ${{ steps.build_scan.outputs.scan_summary }}
+          Review & Approve: $RUN_URL
+          EOF
+          )
+          aws sns publish \
+            --topic-arn "$TOPIC_ARN" \
+            --region "$AWS_REGION" \
+            --subject "[NT548] Approval Required: PROD App Deploy (${{ steps.prep.outputs.image_tag }})" \
+            --message "$MESSAGE"
+
+  app-deploy:
+    name: Selective Parallel PROD ECS Deploy
+    needs: app-build
+    if: needs.app-build.outputs.any_app_changed == 'true'
+    environment: prod-app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PROD_APP_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download PROD deployment artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: prod-app-artifact
+
+      - name: Deploy changed services to PROD ECS (CodeDeploy Blue/Green)
+        run: |
+          chmod +x scripts/*.sh
+          ENVIRONMENT=prod DEPLOY_MODE=codedeploy CLUSTER_NAME="$CLUSTER_NAME" bash scripts/prod-deploy.sh

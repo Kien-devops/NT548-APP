@@ -9,7 +9,7 @@ set -euo pipefail
 SERVICE="${1:-}"
 IMAGE_TAG="${2:-}"
 ENVIRONMENT="${3:-${ENVIRONMENT:-prod}}"
-AWS_REGION="${AWS_REGION:-ap-southeast-1}"
+AWS_REGION="${AWS_REGION:-ap-southeast-2}"
 
 if [ -z "$SERVICE" ] || [ -z "$IMAGE_TAG" ]; then
     echo "Usage: $0 <frontend|user|product|order> <image-tag> [env]"
