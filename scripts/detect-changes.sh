@@ -7,7 +7,7 @@
 # ==============================================================================
 set -euo pipefail
 
-TARGET_COMMIT="${1:-${CODEBUILD_RESOLVED_SOURCE_VERSION:-HEAD}}"
+TARGET_COMMIT="${1:-${GITHUB_SHA:-${CODEBUILD_RESOLVED_SOURCE_VERSION:-HEAD}}}"
 BASE_COMMIT="${2:-}"
 OUTPUT_JSON="${3:-changed_components.json}"
 OUTPUT_ENV="${4:-changed_components.env}"
@@ -111,7 +111,7 @@ if [ "$DIFF_SUCCESS" = "true" ] && [ -n "$CHANGED_FILES" ]; then
                 DATABASE_CHANGED=true
                 DOCS_ONLY=false
                 ;;
-            buildspec/*|scripts/*|docker-compose.yml|.env.example)
+            .github/workflows/*|scripts/*|docker-compose.yml|.env.example)
                 SHARED_CHANGED=true
                 DOCS_ONLY=false
                 ;;

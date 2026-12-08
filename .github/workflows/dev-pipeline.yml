@@ -1,0 +1,268 @@
+name: DEV Pipeline (Persistent Lightweight ECS Auto 1->0)
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+    inputs:
+      keep_running:
+        description: 'Keep DEV ECS services running at desired_count=1 after smoke test'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: dev-pipeline
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+  CLUSTER_NAME: 'nt548-cluster'
+  ENVIRONMENT: 'dev'
+
+jobs:
+  build-and-scan:
+    name: Selective Test, Build & Push DEV ECR
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.prep.outputs.image_tag }}
+      any_app_changed: ${{ steps.detect.outputs.any_app_changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Detect changed microservices
+        id: detect
+        run: |
+          chmod +x scripts/*.sh
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            cat <<'EOF' > changed_components.env
+          export FRONTEND_CHANGED=true
+          export USER_CHANGED=true
+          export PRODUCT_CHANGED=true
+          export ORDER_CHANGED=true
+          export DATABASE_CHANGED=true
+          export DOCS_ONLY=false
+          export SHARED_CHANGED=true
+          EOF
+            cat <<EOF > changed_components.json
+          {"targetCommit":"${{ github.sha }}","baseCommit":"","docsOnly":false,"sharedChanged":true,"components":{"frontend":true,"user":true,"product":true,"order":true,"database":true}}
+          EOF
+          else
+            BASE_SHA="${{ github.event.before }}"
+            if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              BASE_SHA=""
+            fi
+            bash scripts/detect-changes.sh "${{ github.sha }}" "$BASE_SHA"
+          fi
+          source ./changed_components.env
+          ANY_APP=false
+          if [ "$FRONTEND_CHANGED" = "true" ] || [ "$USER_CHANGED" = "true" ] || [ "$PRODUCT_CHANGED" = "true" ] || [ "$ORDER_CHANGED" = "true" ]; then
+            ANY_APP=true
+          fi
+          echo "any_app_changed=$ANY_APP" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare immutable image tag
+        id: prep
+        run: |
+          IMAGE_TAG="${GITHUB_SHA:0:7}"
+          test -n "$IMAGE_TAG"
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Target DEV Image Tag: $IMAGE_TAG"
+
+      - name: Run unit tests for changed components
+        run: |
+          source ./changed_components.env
+          if [ "$USER_CHANGED" = "true" ]; then
+            npm ci --prefix be-user-service --omit=dev
+            bash scripts/test-service.sh user
+          else
+            echo "[SKIP] user-service unchanged"
+          fi
+          if [ "$PRODUCT_CHANGED" = "true" ]; then
+            pip install -r be-product-service/requirements.txt
+            bash scripts/test-service.sh product
+          else
+            echo "[SKIP] product-service unchanged"
+          fi
+          if [ "$ORDER_CHANGED" = "true" ]; then
+            npm ci --prefix be-order-service --omit=dev
+            bash scripts/test-service.sh order
+          else
+            echo "[SKIP] order-service unchanged"
+          fi
+          if [ "$FRONTEND_CHANGED" = "true" ]; then
+            bash scripts/test-service.sh frontend
+          else
+            echo "[SKIP] frontend unchanged"
+          fi
+          if [ "$DATABASE_CHANGED" = "true" ]; then
+            bash scripts/test-service.sh database
+          else
+            echo "[SKIP] database unchanged"
+          fi
+
+      - name: Build, push DEV images & generate imagedefinitions
+        if: steps.detect.outputs.any_app_changed == 'true'
+        run: |
+          source ./changed_components.env
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          IMAGE_TAG="${{ steps.prep.outputs.image_tag }}"
+
+          for svc in user product order frontend; do
+            case "$svc" in
+              user) flag="$USER_CHANGED" ;;
+              product) flag="$PRODUCT_CHANGED" ;;
+              order) flag="$ORDER_CHANGED" ;;
+              frontend) flag="$FRONTEND_CHANGED" ;;
+            esac
+            if [ "$flag" = "true" ]; then
+              bash scripts/build-service.sh "$svc" "$IMAGE_TAG" dev
+              bash scripts/push-image.sh "$svc" "$IMAGE_TAG" dev
+            fi
+          done
+
+          bash scripts/generate-imagedefinitions.sh "$AWS_ACCOUNT_ID" "$AWS_REGION" "$IMAGE_TAG" changed_components.env dev
+          bash scripts/generate-build-metadata.sh "$IMAGE_TAG" "$IMAGE_TAG" dev changed_components.env
+
+      - name: Upload DEV build artifacts
+        if: steps.detect.outputs.any_app_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-build-artifact
+          retention-days: 7
+          path: |
+            imagedefinitions-*.json
+            build_metadata.json
+            changed_components.json
+            changed_components.env
+
+  security-gate:
+    name: Security Gate (ECR Scan C=0 H=0)
+    needs: build-and-scan
+    if: needs.build-and-scan.outputs.any_app_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download DEV build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-build-artifact
+
+      - name: Evaluate ECR vulnerability scans
+        run: |
+          chmod +x scripts/*.sh
+          source ./changed_components.env
+          rm -f ecr-scan-summary.json
+          IMAGE_TAG="${{ needs.build-and-scan.outputs.image_tag }}"
+
+          for svc in user product order frontend; do
+            case "$svc" in
+              user) flag="$USER_CHANGED" ;;
+              product) flag="$PRODUCT_CHANGED" ;;
+              order) flag="$ORDER_CHANGED" ;;
+              frontend) flag="$FRONTEND_CHANGED" ;;
+            esac
+            if [ "$flag" = "true" ]; then
+              bash scripts/check-service-scan.sh "$svc" "$IMAGE_TAG" dev
+            fi
+          done
+
+          if [ ! -f ecr-scan-summary.json ]; then echo '[]' > ecr-scan-summary.json; fi
+          {
+            echo "### DEV ECR Security Gate Passed (CRITICAL=0, HIGH=0)"
+            echo '```json'
+            cat ecr-scan-summary.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-and-smoke-test:
+    name: Scale DEV 1 -> Smoke Test -> Scale 0
+    needs: [build-and-scan, security-gate]
+    if: needs.build-and-scan.outputs.any_app_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEV_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download DEV build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-build-artifact
+
+      - name: Update changed DEV services and scale DEV stack to 1
+        run: |
+          chmod +x scripts/*.sh
+          ENVIRONMENT=dev DEPLOY_MODE=ecs DESIRED_COUNT=1 CLUSTER_NAME="$CLUSTER_NAME" bash scripts/prod-deploy.sh
+
+          # Ensure unchanged DEV services are also scaled to 1 for full end-to-end smoke test
+          source ./changed_components.env
+          for svc in frontend user product order; do
+            aws ecs update-service \
+              --cluster "$CLUSTER_NAME" \
+              --service "nt548-dev-${svc}" \
+              --desired-count 1 \
+              --region "$AWS_REGION" >/dev/null
+          done
+
+          aws ecs wait services-stable \
+            --cluster "$CLUSTER_NAME" \
+            --services nt548-dev-frontend nt548-dev-user nt548-dev-product nt548-dev-order \
+            --region "$AWS_REGION"
+
+      - name: Run DEV cookie-routed smoke tests
+        env:
+          ADMIN_EMAIL: ${{ vars.DEV_ADMIN_EMAIL || 'admin@nt548.local' }}
+          ADMIN_PASSWORD: ${{ secrets.DEV_ADMIN_PASSWORD || 'nt548-demo' }}
+        run: |
+          bash scripts/dev-smoke-test.sh
+
+      - name: Auto scale DEV services back to 0
+        if: always() && inputs.keep_running != true
+        run: |
+          for svc in frontend user product order; do
+            aws ecs update-service \
+              --cluster "$CLUSTER_NAME" \
+              --service "nt548-dev-${svc}" \
+              --desired-count 0 \
+              --region "$AWS_REGION" >/dev/null || true
+          done
+          echo "DEV services scaled back to desired_count=0."

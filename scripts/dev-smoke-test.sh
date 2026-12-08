@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eo pipefail
 
-AWS_REGION="${AWS_REGION:-ap-southeast-1}"
+AWS_REGION="${AWS_REGION:-ap-southeast-2}"
 
 # Auto-discover the account-local ALB when BASE_URL is not injected by CodeBuild.
 if [ -z "${BASE_URL:-}" ]; then
