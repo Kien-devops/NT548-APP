@@ -56,11 +56,13 @@ def start_request_timer():
 def log_request(response):
     if request.path not in {"/health", "/api/products/health"}:
         context = trace.get_current_span().get_span_context()
+        level = "ERROR" if response.status_code >= 500 else "WARN" if response.status_code >= 400 else "INFO"
         logger.info(
             json.dumps(
                 {
-                    "service": "nt548-prod-product-service",
-                    "environment": os.environ.get("ENVIRONMENT", "unknown"),
+                    "service": "product-service",
+                    "environment": os.environ.get("ENVIRONMENT", "prod"),
+                    "level": level,
                     "trace_id": format(context.trace_id, "032x") if context.is_valid else None,
                     "span_id": format(context.span_id, "016x") if context.is_valid else None,
                     "method": request.method,
