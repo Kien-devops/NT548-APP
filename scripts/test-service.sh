@@ -25,8 +25,8 @@ case "$SERVICE" in
         npm test --prefix be-user-service
         ;;
     order)
-        echo "   [TEST] Validating syntax: be-order-service/server.js"
-        node -c be-order-service/server.js
+        echo "   [TEST] Compiling NestJS Order Service"
+        npm run build --prefix be-order-service
         echo "   [TEST] Running unit tests: be-order-service"
         npm test --prefix be-order-service
         ;;

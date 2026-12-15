@@ -103,7 +103,7 @@ jobs:
             echo "[SKIP] product-service unchanged"
           fi
           if [ "$ORDER_CHANGED" = "true" ]; then
-            npm ci --prefix be-order-service --omit=dev
+            npm ci --prefix be-order-service
             bash scripts/test-service.sh order
           else
             echo "[SKIP] order-service unchanged"

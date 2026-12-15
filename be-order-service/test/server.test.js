@@ -3,9 +3,9 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 
 process.env.JWT_SECRET = "test-only-jwt-secret-with-at-least-32-characters";
-const { app } = require("../server");
+const { createApp } = require("../dist/main");
 
-let server;
+let app;
 let baseUrl;
 
 function token() {
@@ -18,13 +18,13 @@ function token() {
 }
 
 before(async () => {
-  server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  app = await createApp();
+  await app.listen(0, "127.0.0.1");
+  baseUrl = await app.getUrl();
 });
 
 after(async () => {
-  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  await app.close();
 });
 
 test("health endpoint is public", async () => {
@@ -39,4 +39,22 @@ test("orders require auth and return data with a valid token", async () => {
   });
   assert.equal(response.status, 200);
   assert.ok((await response.json()).length > 0);
+});
+
+test("legacy health path, CRUD and validation remain compatible", async () => {
+  const headers={authorization:'Bearer '+token(),'content-type':'application/json'};
+  assert.equal((await fetch(baseUrl+'/api/orders/health')).status,200);
+  const url=baseUrl+'/api/orders';
+  const call=(method,path='',body)=>fetch(url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+  assert.equal((await call('POST','',{order_id:'TEST-BAD',customer:'A',total:-1})).status,400);
+  const created=await call('POST','',{order_id:'TEST-1',customer:'A',total:12});
+  assert.equal(created.status,201);
+  assert.equal((await created.json()).status,'PENDING');
+  assert.equal((await call('GET','/TEST-1')).status,200);
+  const updated=await call('PUT','/TEST-1',{status:'COMPLETED'});
+  assert.equal(updated.status,200);
+  assert.equal((await updated.json()).status,'COMPLETED');
+  assert.equal((await call('DELETE','/TEST-1')).status,200);
+  assert.equal((await call('GET','/TEST-1')).status,404);
+  assert.equal((await fetch(url,{headers:{authorization:'Bearer invalid'}})).status,401);
 });
