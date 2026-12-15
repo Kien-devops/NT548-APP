@@ -25,8 +25,8 @@ case "$SERVICE" in
         npm test --prefix be-user-service
         ;;
     order)
-        echo "   [TEST] Validating syntax: be-order-service/server.js"
-        node -c be-order-service/server.js
+        echo "   [TEST] Compiling NestJS Order Service"
+        npm run build --prefix be-order-service
         echo "   [TEST] Running unit tests: be-order-service"
         npm test --prefix be-order-service
         ;;
@@ -37,11 +37,14 @@ case "$SERVICE" in
         PYTHONPATH=be-product-service python -m unittest discover -s be-product-service -p 'test_*.py'
         ;;
     frontend)
-        echo "   [TEST] Validating frontend static files and nginx template"
-        test -f frontend/Dockerfile || { echo "❌ Missing frontend/Dockerfile"; exit 1; }
-        test -f frontend/nginx.conf.template || { echo "❌ Missing frontend/nginx.conf.template"; exit 1; }
-        test -f frontend/src/index.html || { echo "❌ Missing frontend/src/index.html"; exit 1; }
-        test -f frontend/src/app.js || { echo "❌ Missing frontend/src/app.js"; exit 1; }
+        echo "   [TEST] Building React frontend and checking generated entry pages"
+        test -f frontend/Dockerfile
+        test -f frontend/nginx.conf.template
+        npm ci --prefix frontend
+        npm run build --prefix frontend
+        for page in index login register products orders; do
+            test -s "frontend/dist/$page.html"
+        done
         ;;
     database)
         echo "   [TEST] Validating database initialization scripts"

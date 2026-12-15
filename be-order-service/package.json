@@ -3,10 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "description": "Order service for the NT548 microservices lab",
-  "main": "server.js",
+  "main": "dist/main.js",
   "scripts": {
-    "start": "node server.js",
-    "check": "node --check server.js",
+    "start": "node -r ./telemetry.js dist/main.js",
+    "build": "prisma generate && tsc -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
@@ -16,8 +17,16 @@
     "@opentelemetry/exporter-metrics-otlp-grpc": "^0.223.0",
     "@opentelemetry/sdk-metrics": "^2.0.0",
     "@opentelemetry/sdk-node": "^0.223.0",
-    "cors": "^2.8.5",
-    "express": "^4.21.2"
-    ,"mysql2": "^3.15.3"
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "@prisma/client": "6.19.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "@types/node": "^22.0.0",
+    "prisma": "6.19.3"
   }
 }

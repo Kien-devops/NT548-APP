@@ -1,3 +1,12 @@
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY index.html vite.config.js ./
+COPY src/ ./src/
+COPY scripts/ ./scripts/
+RUN npm run build
+
 FROM nginx:alpine
 
 RUN apk update && apk upgrade --no-cache
@@ -13,7 +22,7 @@ ENV ENVIRONMENT=local \
     NGINX_ENVSUBST_FILTER="^(ENVIRONMENT|USER_SERVICE_HOST|USER_SERVICE_PORT|PRODUCT_SERVICE_HOST|PRODUCT_SERVICE_PORT|ORDER_SERVICE_HOST|ORDER_SERVICE_PORT|DNS_RESOLVER)$"
 
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
-COPY src/ /usr/share/nginx/html/
+COPY --from=builder /app/dist/ /usr/share/nginx/html/
 
 # Validate the rendered configuration during the image build. Restricting
 # envsubst to the uppercase deployment variables preserves native nginx

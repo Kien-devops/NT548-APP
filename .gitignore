@@ -27,3 +27,7 @@ tfplan
 tfplan.txt
 *.tfplan
 **/terraform.tfvars
+
+# Compiled frontend and backend artifacts
+dist/
+coverage/
