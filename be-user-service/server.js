@@ -57,7 +57,18 @@ app.use((req, res, next) => {
   res.on("finish", () => {
     if (req.path === "/health" || req.path === "/api/users/health") return;
     const context = trace.getActiveSpan()?.spanContext();
-    console.log(JSON.stringify({ service: "nt548-prod-user-service", method: req.method, route: req.route?.path || req.path, status_code: res.statusCode, duration_ms: Number(process.hrtime.bigint() - started) / 1e6, trace_id: context?.traceId || null, span_id: context?.spanId || null }));
+    const level = res.statusCode >= 500 ? "ERROR" : res.statusCode >= 400 ? "WARN" : "INFO";
+    console.log(JSON.stringify({
+      service: "user-service",
+      environment: process.env.ENVIRONMENT || "prod",
+      level,
+      method: req.method,
+      route: req.route?.path || req.path,
+      status_code: res.statusCode,
+      duration_ms: Number(process.hrtime.bigint() - started) / 1e6,
+      trace_id: context?.traceId || null,
+      span_id: context?.spanId || null,
+    }));
   });
   next();
 });
