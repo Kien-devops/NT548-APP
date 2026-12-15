@@ -1,6 +1,6 @@
 import { Injectable, HttpException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import mysql, { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
-import { CreateOrderDto, UpdateOrderDto, Order } from './orders.dto';
+import { CreateOrderDto, UpdateOrderDto, Order } from './dto/orders.dto';
 
 const columns = 'order_id, customer, total, status, user_id, product_id';
 @Injectable()

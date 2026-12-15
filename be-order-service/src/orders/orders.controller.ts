@@ -1,13 +1,8 @@
 import { Body, Controller, Delete, Get, Headers, Param, Post, Put, UseGuards } from '@nestjs/common';
 import { OrdersService } from './orders.service';
-import { AuthGuard } from './auth.guard';
-import { CreateOrderDto, UpdateOrderDto } from './orders.dto';
+import { AuthGuard } from '../auth/auth.guard';
+import { CreateOrderDto, UpdateOrderDto } from './dto/orders.dto';
 
-@Controller()
-export class HealthController {
-  @Get(['health','api/orders/health'])
-  health(){return {status:'healthy',service:'order-service',port:Number(process.env.PORT||5003)};}
-}
 @Controller('api/orders')
 @UseGuards(AuthGuard)
 export class OrdersController {

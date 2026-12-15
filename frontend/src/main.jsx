@@ -35,7 +35,7 @@ function Auth({register=false}) {
 const config={
  products:{title:'Sản phẩm',id:'id',fields:[['id','Mã sản phẩm','number'],['name','Tên sản phẩm','text'],['category','Danh mục','text'],['price','Giá','number']]},
  orders:{title:'Đơn hàng',id:'order_id',fields:[['order_id','Mã đơn','text'],['customer','Khách hàng','text'],['total','Tổng tiền','number'],['status','Trạng thái','select']]},
- users:{title:'Người dùng',id:'id',fields:[['id','ID','text'],['name','Họ tên','text'],['email','Email','text'],['role','Vai trò','text']]}
+ users:{title:'Tài khoản hiện tại',id:'id',fields:[['id','ID','text'],['name','Họ tên','text'],['email','Email','text'],['role','Vai trò','text']]}
 };
 function Resource({kind,items,refresh}) {
  const c=config[kind],[edit,setEdit]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -48,9 +48,9 @@ function Resource({kind,items,refresh}) {
 function Dashboard(){
  const [data,setData]=useState({users:[],products:[],orders:[]}),[error,setError]=useState(''),[busy,setBusy]=useState(true);
  const kinds=page==='products'?['products']:page==='orders'?['orders']:['users','products','orders'];
- async function refresh(){setBusy(true);setError('');try{const results=await Promise.all(kinds.map(k=>api(k)));for(const r of results)if(!Array.isArray(r))throw new Error('Dữ liệu API không hợp lệ');setData(prev=>({...prev,...Object.fromEntries(kinds.map((k,i)=>[k,results[i]]))}));}catch(err){setError(err.message);}finally{setBusy(false);}}
+ async function refresh(){setBusy(true);setError('');try{const results=await Promise.all(kinds.map(k=>k==='users'?api('users/me').then(user=>[user]):api(k)));for(const r of results)if(!Array.isArray(r))throw new Error('Dữ liệu API không hợp lệ');setData(prev=>({...prev,...Object.fromEntries(kinds.map((k,i)=>[k,results[i]]))}));}catch(err){setError(err.message);}finally{setBusy(false);}}
  useEffect(()=>{if(!token())logout();else refresh();},[]);
  if(!token())return null;
- return <><nav><strong>NT548 Commerce</strong><div><a href="/">Tổng quan</a><a href="/products.html">Sản phẩm</a><a href="/orders.html">Đơn hàng</a></div><button className="secondary" onClick={logout}>Đăng xuất</button></nav><main className="dashboard"><h1>{page==='products'?'Quản lý sản phẩm':page==='orders'?'Quản lý đơn hàng':'Tổng quan cửa hàng'}</h1><p className="muted">Microservices · ReactJS · NT548</p>{page==='index'&&<div className="metrics">{[['Người dùng',data.users.length],['Sản phẩm',data.products.length],['Đơn hàng',data.orders.length],['Doanh thu',money(data.orders.reduce((s,o)=>s+Number(o.total||0),0))]].map(([k,v])=><div className="panel" key={k}><span>{k}</span><h2>{v}</h2></div>)}</div>}{busy&&<p>Đang tải...</p>}{error&&<p className="error" role="alert">Lỗi API: {error} <button className="secondary" onClick={refresh}>Thử lại</button></p>}{kinds.map(k=><Resource key={k} kind={k} items={data[k]} refresh={refresh}/>)}</main></>;
+ return <><nav><strong>NT548 Commerce</strong><div><a href="/">Tổng quan</a><a href="/products.html">Sản phẩm</a><a href="/orders.html">Đơn hàng</a></div><button className="secondary" onClick={logout}>Đăng xuất</button></nav><main className="dashboard"><h1>{page==='products'?'Quản lý sản phẩm':page==='orders'?'Quản lý đơn hàng':'Tổng quan cửa hàng'}</h1><p className="muted">Microservices · ReactJS · NT548</p>{page==='index'&&<div className="metrics">{[['Tài khoản hiện tại',data.users.length],['Sản phẩm',data.products.length],['Đơn hàng',data.orders.length],['Doanh thu',money(data.orders.reduce((s,o)=>s+Number(o.total||0),0))]].map(([k,v])=><div className="panel" key={k}><span>{k}</span><h2>{v}</h2></div>)}</div>}{busy&&<p>Đang tải...</p>}{error&&<p className="error" role="alert">Lỗi API: {error} <button className="secondary" onClick={refresh}>Thử lại</button></p>}{kinds.map(k=><Resource key={k} kind={k} items={data[k]} refresh={refresh}/>)}</main></>;
 }
 createRoot(document.getElementById('root')).render(page==='login'?<Auth/>:page==='register'?<Auth register/>:<Dashboard/>);
