@@ -17,7 +17,7 @@ server {
         access_log off;
         default_type text/plain;
         add_header X-NT548-Environment "${ENVIRONMENT}" always;
-        return 200 "ok\n";
+        return 500 "ok\n";
     }
 
     # Resolve upstreams at request time. PROD points these variables at the
