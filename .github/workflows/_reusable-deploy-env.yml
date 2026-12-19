@@ -1,0 +1,208 @@
+name: Reusable Environment Deployment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (dev or prod)
+        required: true
+        type: string
+      deploy_mode:
+        description: Deployment strategy (ecs or codedeploy)
+        required: true
+        type: string
+      github_environment:
+        description: Optional GitHub Environment name for manual approval gates (e.g., prod-app)
+        required: false
+        default: ''
+        type: string
+      aws_region:
+        description: AWS region
+        required: true
+        type: string
+      aws_role_arn:
+        description: AWS IAM Role ARN to assume via OIDC
+        required: true
+        type: string
+      cluster_name:
+        description: Target ECS cluster name
+        required: false
+        default: 'nt548-cluster'
+        type: string
+      artifact_name:
+        description: Name of the build artifact bundle to download
+        required: true
+        type: string
+      image_tag:
+        description: Immutable Docker image tag being deployed
+        required: true
+        type: string
+      scan_summary:
+        description: ECR vulnerability scan summary for approval notification
+        required: false
+        default: ''
+        type: string
+      notify_sns:
+        description: Send SNS approval notification before deployment
+        required: false
+        default: false
+        type: boolean
+      sns_topic_arn:
+        description: Optional override ARN for SNS approval topic
+        required: false
+        default: ''
+        type: string
+      run_smoke_test:
+        description: Run DEV smoke tests after deployment
+        required: false
+        default: false
+        type: boolean
+      auto_scale_zero:
+        description: Scale all services back to desired_count=0 after smoke tests
+        required: false
+        default: false
+        type: boolean
+      keep_running:
+        description: Keep services running when auto_scale_zero is enabled
+        required: false
+        default: false
+        type: boolean
+      dev_admin_email:
+        description: Admin email used during DEV smoke tests
+        required: false
+        default: 'admin@nt548.local'
+        type: string
+    secrets:
+      dev_admin_password:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  notify-approval:
+    name: Notify Approval (${{ inputs.environment }})
+    if: inputs.notify_sns
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Send SNS deployment approval notification
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          SCAN_SUMMARY: ${{ inputs.scan_summary }}
+          TOPIC_ARN_OVERRIDE: ${{ inputs.sns_topic_arn }}
+          COMMIT_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO_NAME: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          TOPIC_ARN="${TOPIC_ARN_OVERRIDE:-}"
+          if [ -z "$TOPIC_ARN" ]; then
+            TOPIC_ARN=$(aws sns list-topics --region "$AWS_REGION" \
+              --query "Topics[?ends_with(TopicArn, ':nt548-prod-deployment-approval')].TopicArn | [0]" \
+              --output text || true)
+          fi
+          if [ -z "$TOPIC_ARN" ] || [ "$TOPIC_ARN" = "None" ]; then
+            echo "SNS topic nt548-prod-deployment-approval not found; skipping email notification."
+            exit 0
+          fi
+
+          RUN_URL="${SERVER_URL}/${REPO_NAME}/actions/runs/${RUN_ID}"
+          ENV_UPPER=$(echo "$ENVIRONMENT" | tr '[:lower:]' '[:upper:]')
+          MESSAGE=$(cat <<EOF
+          [NT548] ${ENV_UPPER} Application Deployment Approval Required
+          Commit       : ${COMMIT_SHA}
+          Image Tag    : ${IMAGE_TAG}
+          Scan Evidence: ${SCAN_SUMMARY}
+          Review & Approve: ${RUN_URL}
+          EOF
+          )
+          aws sns publish \
+            --topic-arn "$TOPIC_ARN" \
+            --region "$AWS_REGION" \
+            --subject "[NT548] Approval Required: ${ENV_UPPER} App Deploy (${IMAGE_TAG})" \
+            --message "$MESSAGE"
+
+  deploy:
+    name: Deploy to ${{ inputs.environment }} (${{ inputs.deploy_mode }})
+    needs: [notify-approval]
+    if: always() && (needs.notify-approval.result == 'success' || needs.notify-approval.result == 'skipped')
+    environment: ${{ inputs.github_environment }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+
+      - name: Deploy services to ECS
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DEPLOY_MODE: ${{ inputs.deploy_mode }}
+          CLUSTER_NAME: ${{ inputs.cluster_name }}
+        run: |
+          chmod +x scripts/*.sh
+          if [ "$DEPLOY_MODE" = "codedeploy" ]; then
+            ENVIRONMENT="$ENVIRONMENT" DEPLOY_MODE=codedeploy CLUSTER_NAME="$CLUSTER_NAME" AWS_REGION="$AWS_REGION" bash scripts/prod-deploy.sh
+          else
+            ENVIRONMENT="$ENVIRONMENT" DEPLOY_MODE=ecs DESIRED_COUNT=1 CLUSTER_NAME="$CLUSTER_NAME" AWS_REGION="$AWS_REGION" bash scripts/prod-deploy.sh
+
+            for svc in frontend user product order; do
+              aws ecs update-service \
+                --cluster "$CLUSTER_NAME" \
+                --service "nt548-${ENVIRONMENT}-${svc}" \
+                --desired-count 1 \
+                --region "$AWS_REGION" >/dev/null
+            done
+
+            aws ecs wait services-stable \
+              --cluster "$CLUSTER_NAME" \
+              --services "nt548-${ENVIRONMENT}-frontend" "nt548-${ENVIRONMENT}-user" "nt548-${ENVIRONMENT}-product" "nt548-${ENVIRONMENT}-order" \
+              --region "$AWS_REGION"
+          fi
+
+      - name: Run smoke tests
+        if: inputs.run_smoke_test
+        env:
+          ADMIN_EMAIL: ${{ inputs.dev_admin_email }}
+          ADMIN_PASSWORD: ${{ secrets.dev_admin_password || 'nt548-demo' }}
+        run: |
+          chmod +x scripts/dev-smoke-test.sh
+          bash scripts/dev-smoke-test.sh
+
+      - name: Auto scale services back to 0
+        if: always() && inputs.auto_scale_zero && !inputs.keep_running
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          CLUSTER_NAME: ${{ inputs.cluster_name }}
+        run: |
+          for svc in frontend user product order; do
+            aws ecs update-service \
+              --cluster "$CLUSTER_NAME" \
+              --service "nt548-${ENVIRONMENT}-${svc}" \
+              --desired-count 0 \
+              --region "$AWS_REGION" >/dev/null || true
+          done
+          echo "Services in ${ENVIRONMENT} scaled back to desired_count=0."

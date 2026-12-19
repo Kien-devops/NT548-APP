@@ -1,0 +1,100 @@
+name: Reusable Node.js CI
+
+on:
+  workflow_call:
+    inputs:
+      service_name:
+        description: Logical microservice name (e.g., user, order, frontend)
+        required: true
+        type: string
+      working_directory:
+        description: Path to the Node.js / TypeScript / React service directory
+        required: true
+        type: string
+      node_version:
+        description: Node.js version to install
+        required: false
+        default: '22'
+        type: string
+      install_command:
+        description: Command to install dependencies
+        required: false
+        default: 'npm ci'
+        type: string
+      check_command:
+        description: Optional syntax or type-check command
+        required: false
+        default: ''
+        type: string
+      build_command:
+        description: Optional build command
+        required: false
+        default: ''
+        type: string
+      test_command:
+        description: Optional unit test command
+        required: false
+        default: ''
+        type: string
+      verify_files:
+        description: Optional space-separated list of required non-empty files relative to working_directory
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  node-ci:
+    name: Node CI (${{ inputs.service_name }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: 'npm'
+          cache-dependency-path: ${{ inputs.working_directory }}/package-lock.json
+
+      - name: Install dependencies
+        env:
+          INSTALL_CMD: ${{ inputs.install_command }}
+        run: |
+          bash -c "$INSTALL_CMD"
+
+      - name: Run syntax or type check
+        if: inputs.check_command != ''
+        env:
+          CHECK_CMD: ${{ inputs.check_command }}
+        run: |
+          bash -c "$CHECK_CMD"
+
+      - name: Run build
+        if: inputs.build_command != ''
+        env:
+          BUILD_CMD: ${{ inputs.build_command }}
+        run: |
+          bash -c "$BUILD_CMD"
+
+      - name: Run unit tests
+        if: inputs.test_command != ''
+        env:
+          TEST_CMD: ${{ inputs.test_command }}
+        run: |
+          bash -c "$TEST_CMD"
+
+      - name: Verify required files
+        if: inputs.verify_files != ''
+        env:
+          VERIFY_FILES: ${{ inputs.verify_files }}
+        run: |
+          for file in $VERIFY_FILES; do
+            test -s "$file" || { echo "Missing or empty required file: $file" >&2; exit 1; }
+          done

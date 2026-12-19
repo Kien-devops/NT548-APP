@@ -1,0 +1,240 @@
+name: Reusable Build, Scan & Push ECR
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (dev or prod)
+        required: true
+        type: string
+      aws_region:
+        description: AWS region
+        required: true
+        type: string
+      aws_role_arn:
+        description: AWS IAM Role ARN to assume via OIDC
+        required: true
+        type: string
+      image_tag:
+        description: Immutable Docker image tag
+        required: true
+        type: string
+      changed_services_json:
+        description: JSON array of objects with name and context keys
+        required: true
+        type: string
+      frontend_changed:
+        required: true
+        type: boolean
+      user_changed:
+        required: true
+        type: boolean
+      product_changed:
+        required: true
+        type: boolean
+      order_changed:
+        required: true
+        type: boolean
+      database_changed:
+        required: true
+        type: boolean
+      trivy_exit_code:
+        description: Exit code for Trivy scan (0 for advisory report, 1 to fail build)
+        required: false
+        default: '0'
+        type: string
+    outputs:
+      artifact_name:
+        description: Name of uploaded build artifact bundle
+        value: ${{ jobs.package-artifacts.outputs.artifact_name }}
+      scan_summary:
+        description: Formatted ECR vulnerability scan summary
+        value: ${{ jobs.package-artifacts.outputs.scan_summary }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-push-scan:
+    name: Build, Trivy & ECR Scan (${{ matrix.service.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(inputs.changed_services_json) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service.context }}
+          push: true
+          tags: ${{ steps.login-ecr.outputs.registry }}/nt548-${{ inputs.environment }}-${{ matrix.service.name }}:${{ inputs.image_tag }}
+          cache-from: type=gha,scope=${{ inputs.environment }}-${{ matrix.service.name }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.environment }}-${{ matrix.service.name }}
+          provenance: false
+          sbom: false
+
+      - name: Run Trivy container vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.login-ecr.outputs.registry }}/nt548-${{ inputs.environment }}-${{ matrix.service.name }}:${{ inputs.image_tag }}
+          format: 'table'
+          exit-code: ${{ inputs.trivy_exit_code }}
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
+      - name: Enforce ECR Security Gate (CRITICAL=0, HIGH=0)
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+          SERVICE_NAME: ${{ matrix.service.name }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          chmod +x scripts/check-service-scan.sh
+          bash scripts/check-service-scan.sh "$SERVICE_NAME" "$IMAGE_TAG" "$ENVIRONMENT"
+
+      - name: Upload per-service ECR scan result
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecr-scan-${{ inputs.environment }}-${{ matrix.service.name }}
+          retention-days: 1
+          path: ecr-scan-summary.json
+
+  package-artifacts:
+    name: Package Image Definitions & Scan Evidence
+    needs: build-push-scan
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.pack.outputs.artifact_name }}
+      scan_summary: ${{ steps.pack.outputs.scan_summary }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Download per-service ECR scan results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ecr-scan-${{ inputs.environment }}-*
+          path: .scan-parts
+          merge-multiple: false
+
+      - name: Merge scan evidence and generate deployment manifests
+        id: pack
+        env:
+          AWS_REGION: ${{ inputs.aws_region }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          TARGET_SHA: ${{ github.sha }}
+          FRONTEND_CHANGED: ${{ inputs.frontend_changed }}
+          USER_CHANGED: ${{ inputs.user_changed }}
+          PRODUCT_CHANGED: ${{ inputs.product_changed }}
+          ORDER_CHANGED: ${{ inputs.order_changed }}
+          DATABASE_CHANGED: ${{ inputs.database_changed }}
+        run: |
+          chmod +x scripts/*.sh
+
+          python3 - <<'PY'
+          import glob, json
+
+          merged = []
+          for path in sorted(glob.glob(".scan-parts/*/ecr-scan-summary.json")):
+              with open(path, encoding="utf-8") as fh:
+                  data = json.load(fh)
+              if isinstance(data, list):
+                  merged.extend(data)
+
+          with open("ecr-scan-summary.json", "w", encoding="utf-8") as fh:
+              json.dump(merged, fh, indent=2)
+          PY
+
+          cat <<EOF > changed_components.env
+          export FRONTEND_CHANGED=$FRONTEND_CHANGED
+          export USER_CHANGED=$USER_CHANGED
+          export PRODUCT_CHANGED=$PRODUCT_CHANGED
+          export ORDER_CHANGED=$ORDER_CHANGED
+          export DATABASE_CHANGED=$DATABASE_CHANGED
+          export DOCS_ONLY=false
+          export SHARED_CHANGED=false
+          EOF
+
+          python3 - <<'PY'
+          import json, os
+
+          payload = {
+              "targetCommit": os.environ["TARGET_SHA"],
+              "baseCommit": "",
+              "docsOnly": False,
+              "sharedChanged": False,
+              "components": {
+                  "frontend": os.environ["FRONTEND_CHANGED"] == "true",
+                  "user": os.environ["USER_CHANGED"] == "true",
+                  "product": os.environ["PRODUCT_CHANGED"] == "true",
+                  "order": os.environ["ORDER_CHANGED"] == "true",
+                  "database": os.environ["DATABASE_CHANGED"] == "true",
+              },
+          }
+          with open("changed_components.json", "w", encoding="utf-8") as fh:
+              json.dump(payload, fh, indent=2)
+          PY
+
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          bash scripts/generate-imagedefinitions.sh "$AWS_ACCOUNT_ID" "$AWS_REGION" "$IMAGE_TAG" changed_components.env "$ENVIRONMENT"
+          bash scripts/generate-build-metadata.sh "$TARGET_SHA" "$IMAGE_TAG" "$ENVIRONMENT" changed_components.env
+
+          SCAN_SUMMARY=$(python3 - <<'PY'
+          import json
+          with open("ecr-scan-summary.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          if data:
+              print("; ".join("{repository}@{digest}:C={critical},H={high}".format(**item) for item in data))
+          else:
+              print("No images built; all services unchanged")
+          PY
+          )
+
+          ARTIFACT_NAME="${ENVIRONMENT}-build-artifact"
+          echo "scan_summary=$SCAN_SUMMARY" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### ${ENVIRONMENT} ECR Security Gate Passed (CRITICAL=0, HIGH=0)"
+            echo "$SCAN_SUMMARY"
+            echo '```json'
+            cat ecr-scan-summary.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload environment build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.environment }}-build-artifact
+          retention-days: 7
+          path: |
+            imagedefinitions-*.json
+            ecr-scan-summary.json
+            build_metadata.json
+            changed_components.json
+            changed_components.env

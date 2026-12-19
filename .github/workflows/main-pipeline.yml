@@ -1,0 +1,282 @@
+name: Main Application CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+  pull_request:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: Target environment to build and deploy
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - prod
+      keep_running:
+        description: Keep DEV ECS services running at desired_count=1 after smoke test
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: app-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+  CLUSTER_NAME: 'nt548-cluster'
+
+jobs:
+  detect-and-plan:
+    name: Detect Changes & Resolve Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+      image_tag: ${{ steps.resolve.outputs.image_tag }}
+      frontend_changed: ${{ steps.resolve.outputs.frontend_changed }}
+      user_changed: ${{ steps.resolve.outputs.user_changed }}
+      product_changed: ${{ steps.resolve.outputs.product_changed }}
+      order_changed: ${{ steps.resolve.outputs.order_changed }}
+      database_changed: ${{ steps.resolve.outputs.database_changed }}
+      any_app_changed: ${{ steps.resolve.outputs.any_app_changed }}
+      node_matrix_json: ${{ steps.resolve.outputs.node_matrix_json }}
+      changed_services_json: ${{ steps.resolve.outputs.changed_services_json }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths (Marketplace paths-filter)
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            frontend:
+              - 'frontend/**'
+            user:
+              - 'be-user-service/**'
+            product:
+              - 'be-product-service/**'
+            order:
+              - 'be-order-service/**'
+            database:
+              - 'database/**'
+            shared:
+              - '.github/workflows/**'
+              - 'scripts/**'
+              - 'docker-compose.yml'
+              - '.env.example'
+
+      - name: Resolve environment and service matrices
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BASE_REF: ${{ github.base_ref }}
+          INPUT_TARGET_ENV: ${{ inputs.target_env }}
+          COMMIT_SHA: ${{ github.sha }}
+          FILTER_FRONTEND: ${{ steps.filter.outputs.frontend }}
+          FILTER_USER: ${{ steps.filter.outputs.user }}
+          FILTER_PRODUCT: ${{ steps.filter.outputs.product }}
+          FILTER_ORDER: ${{ steps.filter.outputs.order }}
+          FILTER_DATABASE: ${{ steps.filter.outputs.database }}
+          FILTER_SHARED: ${{ steps.filter.outputs.shared }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+          base_ref = os.environ.get("BASE_REF", "")
+          input_env = os.environ.get("INPUT_TARGET_ENV", "")
+
+          if event_name == "workflow_dispatch":
+              environment = "prod" if input_env == "prod" else "dev"
+          elif ref_name == "refs/heads/main" or base_ref == "main":
+              environment = "prod"
+          else:
+              environment = "dev"
+
+          force_all = event_name == "workflow_dispatch" or os.environ.get("FILTER_SHARED") == "true"
+
+          frontend_changed = force_all or os.environ.get("FILTER_FRONTEND") == "true"
+          user_changed = force_all or os.environ.get("FILTER_USER") == "true"
+          product_changed = force_all or os.environ.get("FILTER_PRODUCT") == "true"
+          order_changed = force_all or os.environ.get("FILTER_ORDER") == "true"
+          database_changed = force_all or os.environ.get("FILTER_DATABASE") == "true"
+          any_app_changed = any([frontend_changed, user_changed, product_changed, order_changed])
+
+          image_tag = os.environ["COMMIT_SHA"][:7]
+
+          node_matrix = []
+          if user_changed:
+              node_matrix.append({
+                  "service_name": "user",
+                  "working_directory": "be-user-service",
+                  "install_command": "npm ci --omit=dev",
+                  "check_command": "node -c server.js",
+                  "build_command": "",
+                  "test_command": "npm test",
+                  "verify_files": "",
+              })
+          if order_changed:
+              node_matrix.append({
+                  "service_name": "order",
+                  "working_directory": "be-order-service",
+                  "install_command": "npm ci",
+                  "check_command": "",
+                  "build_command": "npm run build",
+                  "test_command": "npm test",
+                  "verify_files": "",
+              })
+          if frontend_changed:
+              node_matrix.append({
+                  "service_name": "frontend",
+                  "working_directory": "frontend",
+                  "install_command": "npm ci",
+                  "check_command": "",
+                  "build_command": "npm run build",
+                  "test_command": "",
+                  "verify_files": "Dockerfile nginx.conf.template dist/index.html dist/login.html dist/register.html dist/products.html dist/orders.html",
+              })
+
+          changed_services = []
+          if user_changed:
+              changed_services.append({"name": "user", "context": "./be-user-service"})
+          if product_changed:
+              changed_services.append({"name": "product", "context": "./be-product-service"})
+          if order_changed:
+              changed_services.append({"name": "order", "context": "./be-order-service"})
+          if frontend_changed:
+              changed_services.append({"name": "frontend", "context": "./frontend"})
+
+          outputs = {
+              "environment": environment,
+              "image_tag": image_tag,
+              "frontend_changed": str(frontend_changed).lower(),
+              "user_changed": str(user_changed).lower(),
+              "product_changed": str(product_changed).lower(),
+              "order_changed": str(order_changed).lower(),
+              "database_changed": str(database_changed).lower(),
+              "any_app_changed": str(any_app_changed).lower(),
+              "node_matrix_json": json.dumps(node_matrix, separators=(",", ":")),
+              "changed_services_json": json.dumps(changed_services, separators=(",", ":")),
+          }
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for key, val in outputs.items():
+                  fh.write(f"{key}={val}\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("### Pipeline Execution Plan\n")
+              fh.write(f"- **Environment**: `{environment}`\n")
+              fh.write(f"- **Image Tag**: `{image_tag}`\n")
+              fh.write(f"- **Node.js Matrix**: `{outputs['node_matrix_json']}`\n")
+              fh.write(f"- **Python Changed (`product`)**: `{outputs['product_changed']}`\n")
+              fh.write(f"- **Database Changed**: `{outputs['database_changed']}`\n")
+              fh.write(f"- **Container Build Matrix**: `{outputs['changed_services_json']}`\n")
+          PY
+
+  ci-node:
+    name: CI Node.js
+    needs: detect-and-plan
+    if: needs.detect-and-plan.outputs.node_matrix_json != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        svc: ${{ fromJSON(needs.detect-and-plan.outputs.node_matrix_json) }}
+    uses: ./.github/workflows/_reusable-ci-node.yml
+    with:
+      service_name: ${{ matrix.svc.service_name }}
+      working_directory: ${{ matrix.svc.working_directory }}
+      install_command: ${{ matrix.svc.install_command }}
+      check_command: ${{ matrix.svc.check_command }}
+      build_command: ${{ matrix.svc.build_command }}
+      test_command: ${{ matrix.svc.test_command }}
+      verify_files: ${{ matrix.svc.verify_files }}
+
+  ci-python:
+    name: CI Python
+    needs: detect-and-plan
+    if: needs.detect-and-plan.outputs.product_changed == 'true'
+    uses: ./.github/workflows/_reusable-ci-python.yml
+    with:
+      service_name: product
+      working_directory: be-product-service
+
+  ci-database:
+    name: CI Database
+    needs: detect-and-plan
+    if: needs.detect-and-plan.outputs.database_changed == 'true'
+    uses: ./.github/workflows/_reusable-ci-database.yml
+    with:
+      working_directory: database
+
+  build-and-scan:
+    name: Build, Scan & Push ECR
+    needs: [detect-and-plan, ci-node, ci-python, ci-database]
+    if: always() && github.event_name != 'pull_request' && needs.detect-and-plan.outputs.any_app_changed == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    uses: ./.github/workflows/_reusable-build-scan-ecr.yml
+    with:
+      environment: ${{ needs.detect-and-plan.outputs.environment }}
+      aws_region: ${{ env.AWS_REGION }}
+      aws_role_arn: ${{ needs.detect-and-plan.outputs.environment == 'prod' && vars.AWS_PROD_APP_ROLE_ARN || vars.AWS_DEV_ROLE_ARN }}
+      image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
+      changed_services_json: ${{ needs.detect-and-plan.outputs.changed_services_json }}
+      frontend_changed: ${{ needs.detect-and-plan.outputs.frontend_changed == 'true' }}
+      user_changed: ${{ needs.detect-and-plan.outputs.user_changed == 'true' }}
+      product_changed: ${{ needs.detect-and-plan.outputs.product_changed == 'true' }}
+      order_changed: ${{ needs.detect-and-plan.outputs.order_changed == 'true' }}
+      database_changed: ${{ needs.detect-and-plan.outputs.database_changed == 'true' }}
+
+  deploy-dev:
+    name: Deploy DEV (ECS + Smoke Test + Scale 0)
+    needs: [detect-and-plan, build-and-scan]
+    if: needs.detect-and-plan.outputs.environment == 'dev' && needs.detect-and-plan.outputs.any_app_changed == 'true'
+    uses: ./.github/workflows/_reusable-deploy-env.yml
+    with:
+      environment: dev
+      deploy_mode: ecs
+      aws_region: ${{ env.AWS_REGION }}
+      aws_role_arn: ${{ vars.AWS_DEV_ROLE_ARN }}
+      cluster_name: ${{ env.CLUSTER_NAME }}
+      artifact_name: ${{ needs.build-and-scan.outputs.artifact_name }}
+      image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
+      scan_summary: ${{ needs.build-and-scan.outputs.scan_summary }}
+      run_smoke_test: true
+      auto_scale_zero: true
+      keep_running: ${{ inputs.keep_running == true }}
+      dev_admin_email: ${{ vars.DEV_ADMIN_EMAIL || 'admin@nt548.local' }}
+    secrets:
+      dev_admin_password: ${{ secrets.DEV_ADMIN_PASSWORD }}
+
+  deploy-prod:
+    name: Deploy PROD (Approval + CodeDeploy Blue/Green)
+    needs: [detect-and-plan, build-and-scan]
+    if: needs.detect-and-plan.outputs.environment == 'prod' && needs.detect-and-plan.outputs.any_app_changed == 'true'
+    uses: ./.github/workflows/_reusable-deploy-env.yml
+    with:
+      environment: prod
+      deploy_mode: codedeploy
+      github_environment: prod-app
+      aws_region: ${{ env.AWS_REGION }}
+      aws_role_arn: ${{ vars.AWS_PROD_APP_ROLE_ARN }}
+      cluster_name: ${{ env.CLUSTER_NAME }}
+      artifact_name: ${{ needs.build-and-scan.outputs.artifact_name }}
+      image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
+      scan_summary: ${{ needs.build-and-scan.outputs.scan_summary }}
+      notify_sns: true
+      sns_topic_arn: ${{ vars.SNS_APP_APPROVAL_TOPIC_ARN }}

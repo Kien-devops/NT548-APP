@@ -1,0 +1,29 @@
+name: Reusable Database CI
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Path to database scripts directory
+        required: false
+        default: 'database'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  database-ci:
+    name: Database SQL Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate database initialization scripts
+        env:
+          DB_DIR: ${{ inputs.working_directory }}
+        run: |
+          test -d "$DB_DIR" || { echo "Database directory not found: $DB_DIR" >&2; exit 1; }
+          chmod +x scripts/test-service.sh
+          bash scripts/test-service.sh database

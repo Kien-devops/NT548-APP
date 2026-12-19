@@ -1,0 +1,73 @@
+name: Reusable Python CI
+
+on:
+  workflow_call:
+    inputs:
+      service_name:
+        description: Logical microservice name (e.g., product)
+        required: true
+        type: string
+      working_directory:
+        description: Path to the Python service directory
+        required: true
+        type: string
+      python_version:
+        description: Python version to install
+        required: false
+        default: '3.12'
+        type: string
+      requirements_file:
+        description: Requirements file path relative to working_directory
+        required: false
+        default: 'requirements.txt'
+        type: string
+      syntax_check_file:
+        description: Python entry file to compile-check relative to working_directory
+        required: false
+        default: 'app.py'
+        type: string
+      test_command:
+        description: Unit test command to execute inside working_directory
+        required: false
+        default: "python -m unittest discover -s . -p 'test_*.py'"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  python-ci:
+    name: Python CI (${{ inputs.service_name }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+          cache: 'pip'
+          cache-dependency-path: ${{ inputs.working_directory }}/${{ inputs.requirements_file }}
+
+      - name: Install dependencies
+        env:
+          REQ_FILE: ${{ inputs.requirements_file }}
+        run: |
+          pip install -r "$REQ_FILE"
+
+      - name: Validate Python syntax
+        if: inputs.syntax_check_file != ''
+        env:
+          SYNTAX_FILE: ${{ inputs.syntax_check_file }}
+        run: |
+          python -m py_compile "$SYNTAX_FILE"
+
+      - name: Run unit tests
+        env:
+          TEST_CMD: ${{ inputs.test_command }}
+        run: |
+          PYTHONPATH=. bash -c "$TEST_CMD"
