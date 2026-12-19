@@ -33,10 +33,6 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
-  CLUSTER_NAME: 'nt548-cluster'
-
 jobs:
   detect-and-plan:
     name: Detect Changes & Resolve Matrix
@@ -232,7 +228,7 @@ jobs:
     uses: ./.github/workflows/_reusable-build-scan-ecr.yml
     with:
       environment: ${{ needs.detect-and-plan.outputs.environment }}
-      aws_region: ${{ env.AWS_REGION }}
+      aws_region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
       aws_role_arn: ${{ needs.detect-and-plan.outputs.environment == 'prod' && vars.AWS_PROD_APP_ROLE_ARN || vars.AWS_DEV_ROLE_ARN }}
       image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
       changed_services_json: ${{ needs.detect-and-plan.outputs.changed_services_json }}
@@ -250,9 +246,9 @@ jobs:
     with:
       environment: dev
       deploy_mode: ecs
-      aws_region: ${{ env.AWS_REGION }}
+      aws_region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
       aws_role_arn: ${{ vars.AWS_DEV_ROLE_ARN }}
-      cluster_name: ${{ env.CLUSTER_NAME }}
+      cluster_name: 'nt548-cluster'
       artifact_name: ${{ needs.build-and-scan.outputs.artifact_name }}
       image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
       scan_summary: ${{ needs.build-and-scan.outputs.scan_summary }}
@@ -272,9 +268,9 @@ jobs:
       environment: prod
       deploy_mode: codedeploy
       github_environment: prod-app
-      aws_region: ${{ env.AWS_REGION }}
+      aws_region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
       aws_role_arn: ${{ vars.AWS_PROD_APP_ROLE_ARN }}
-      cluster_name: ${{ env.CLUSTER_NAME }}
+      cluster_name: 'nt548-cluster'
       artifact_name: ${{ needs.build-and-scan.outputs.artifact_name }}
       image_tag: ${{ needs.detect-and-plan.outputs.image_tag }}
       scan_summary: ${{ needs.build-and-scan.outputs.scan_summary }}
